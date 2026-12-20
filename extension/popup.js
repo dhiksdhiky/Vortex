@@ -540,17 +540,39 @@
     onSettingsReset: null,
   };
 
+  function applyActiveViewVisibility() {
+    const viewIds = {
+      media: "main-view",
+      analyzer: "analyzer-view",
+      reader: "reader-view",
+      visual: "visual-view",
+      scraper: "scraper-view",
+    };
+    const tabIds = {
+      media: "tab-media",
+      analyzer: "tab-analyzer",
+      reader: "tab-reader",
+      visual: "tab-visual",
+      scraper: "tab-scrape",
+    };
+    for (const [k, elId] of Object.entries(viewIds)) {
+      const el = document.getElementById(elId);
+      if (el) el.classList.toggle("hidden", state.settingsOpen || popupHooks.activeView !== k);
+    }
+    for (const [k, tId] of Object.entries(tabIds)) {
+      const t = document.getElementById(tId);
+      if (t) {
+        const active = popupHooks.activeView === k;
+        t.classList.toggle("active", active);
+        t.setAttribute("aria-selected", active ? "true" : "false");
+      }
+    }
+  }
+
   function setSettingsOpen(open) {
     state.settingsOpen = Boolean(open);
     els.settingsPanel.classList.toggle("hidden", !state.settingsOpen);
-    const analyzerView = document.getElementById("analyzer-view");
-    if (state.settingsOpen) {
-      els.mainView.classList.add("hidden");
-      if (analyzerView) analyzerView.classList.add("hidden");
-    } else {
-      els.mainView.classList.toggle("hidden", popupHooks.activeView !== "media");
-      if (analyzerView) analyzerView.classList.toggle("hidden", popupHooks.activeView !== "analyzer");
-    }
+    applyActiveViewVisibility();
     els.btnSettings.classList.toggle("active", state.settingsOpen);
     els.btnSettings.setAttribute("aria-expanded", state.settingsOpen ? "true" : "false");
     if (state.settingsOpen) {
@@ -751,12 +773,9 @@
     sendRuntime,
     hooks: popupHooks,
     setActiveView: (view) => {
-      popupHooks.activeView = view === "analyzer" ? "analyzer" : "media";
-      const analyzerView = document.getElementById("analyzer-view");
-      if (!state.settingsOpen) {
-        els.mainView.classList.toggle("hidden", popupHooks.activeView !== "media");
-        if (analyzerView) analyzerView.classList.toggle("hidden", popupHooks.activeView !== "analyzer");
-      }
+      const valid = ["media", "analyzer", "reader", "visual", "scraper"];
+      popupHooks.activeView = valid.includes(view) ? view : "media";
+      applyActiveViewVisibility();
     },
   };
 

@@ -7,12 +7,16 @@
     model: "gemini-helium",
     customModel: "",
     thinkingLevel: "high",
+    smartThinking: true,
+    useFastModelForLightTasks: true,
+    fastModel: "gemini-3.5-flash-lite",
     topN: 5,
     delayMinMs: 1500,
     delayMaxMs: 3500,
     skipAds: true,
     minRating: 4.5,
     promptHistory: [],
+    discoveredModels: [],
   };
 
   const state = {
@@ -57,6 +61,11 @@
     setModel: document.getElementById("set-ai-model"),
     setCustomModel: document.getElementById("set-ai-custom-model"),
     setThinking: document.getElementById("set-ai-thinking"),
+    setSmartThinking: document.getElementById("set-ai-smart-thinking"),
+    setUseFast: document.getElementById("set-ai-use-fast"),
+    setFastModel: document.getElementById("set-ai-fast-model"),
+    dailyUsageText: document.getElementById("ai-daily-usage-text"),
+    btnResetDailyUsage: document.getElementById("btn-reset-daily-usage"),
     setTopN: document.getElementById("set-ai-topn"),
     setDelayMin: document.getElementById("set-ai-delay-min"),
     setDelayMax: document.getElementById("set-ai-delay-max"),
@@ -134,22 +143,30 @@
     }
   }
 
-  function appendDiscoveredModels(models) {
-    if (!Array.isArray(models) || models.length === 0 || !els.setModel) return;
-    const existing = new Set(Array.from(els.setModel.options).map((o) => o.value));
+  function appendModelsToSelect(selectEl, models) {
+    if (!selectEl || !Array.isArray(models) || models.length === 0) return;
+    const existing = new Set(Array.from(selectEl.options).map((o) => o.value));
     for (const m of models) {
       if (!m || existing.has(m)) continue;
       const opt = document.createElement("option");
       opt.value = m;
       opt.textContent = `${m} (live)`;
-      els.setModel.appendChild(opt);
+      selectEl.appendChild(opt);
       existing.add(m);
     }
+  }
+
+  function appendDiscoveredModels(models) {
+    appendModelsToSelect(els.setModel, models);
+    appendModelsToSelect(els.setFastModel, models);
   }
 
   function populateSettingsUi() {
     const s = state.settings;
     els.setKey.value = s.apiKey || "";
+    if (Array.isArray(s.discoveredModels) && s.discoveredModels.length > 0) {
+      appendDiscoveredModels(s.discoveredModels);
+    }
     const modelVal = s.model || "gemini-helium";
     if (!Array.from(els.setModel.options).some((o) => o.value === modelVal)) {
       const opt = document.createElement("option");
@@ -160,6 +177,18 @@
     els.setModel.value = modelVal;
     els.setCustomModel.value = s.customModel || "";
     els.setThinking.value = s.thinkingLevel || "high";
+    if (els.setSmartThinking) els.setSmartThinking.checked = s.smartThinking !== false;
+    if (els.setUseFast) els.setUseFast.checked = s.useFastModelForLightTasks !== false;
+    if (els.setFastModel) {
+      const fastVal = s.fastModel || "gemini-3.5-flash-lite";
+      if (!Array.from(els.setFastModel.options).some((o) => o.value === fastVal)) {
+        const opt = document.createElement("option");
+        opt.value = fastVal;
+        opt.textContent = fastVal;
+        els.setFastModel.appendChild(opt);
+      }
+      els.setFastModel.value = fastVal;
+    }
     els.setTopN.value = String(Math.max(3, Math.min(12, Number(s.topN) || 5)));
     els.setDelayMin.value = String(Math.max(500, Math.min(10000, Number(s.delayMinMs) || 1500)));
     els.setDelayMax.value = String(Math.max(1000, Math.min(15000, Number(s.delayMaxMs) || 3500)));
@@ -193,6 +222,9 @@
       model: els.setModel.value || "gemini-helium",
       customModel: String(els.setCustomModel.value || "").trim(),
       thinkingLevel: normThink.level,
+      smartThinking: els.setSmartThinking ? Boolean(els.setSmartThinking.checked) : true,
+      useFastModelForLightTasks: els.setUseFast ? Boolean(els.setUseFast.checked) : true,
+      fastModel: els.setFastModel ? els.setFastModel.value || "gemini-3.5-flash-lite" : "gemini-3.5-flash-lite",
       topN: Math.max(3, Math.min(12, parseInt(els.setTopN.value, 10) || 5)),
       delayMinMs: delayMin,
       delayMaxMs: delayMax,
@@ -546,7 +578,16 @@
     els.footer.classList.remove("hidden");
     const u = (st && st.usage) || {};
     const cost = Number((st && st.estimatedCostUsd) || 0);
-    els.usageText.textContent = `Token: ${u.totalTokenCount || 0} | Est: $${cost.toFixed(4)}`;
+    els.usageText.textContent = `In: ${u.promptTokenCount || 0} | Thk: ${u.thoughtsTokenCount || 0} | Out: ${u.candidatesTokenCount || 0} | $${cost.toFixed(4)}`;
+  }
+
+  async function refreshDailyUsage() {
+    if (!els.dailyUsageText) return;
+    const res = await sendRuntime({ type: "VORTEX_GET_DAILY_USAGE" });
+    if (res && res.ok && res.usage) {
+      const u = res.usage;
+      els.dailyUsageText.textContent = `Hari ini: ${u.totalTokens || 0} tok (In:${u.promptTokens || 0} Thk:${u.thoughtTokens || 0} Out:${u.outputTokens || 0}) | $${Number(u.estimatedCostUsd || 0).toFixed(4)}`;
+    }
   }
 
   async function refreshScanState() {
@@ -575,6 +616,8 @@
       });
       if (res && Array.isArray(res.availableModels) && res.availableModels.length > 0) {
         appendDiscoveredModels(res.availableModels);
+        state.settings.discoveredModels = res.availableModels;
+        await chrome.storage.local.set({ [ANALYZER_SETTINGS_KEY]: state.settings });
       }
       if (res && res.ok) {
         els.setThinking.value = res.effectiveThinkingLevel || thinkingLevel;
@@ -708,9 +751,22 @@
   }
 
   async function init() {
+    if (els.btnResetDailyUsage) {
+      els.btnResetDailyUsage.addEventListener("click", async () => {
+        const res = await sendRuntime({ type: "VORTEX_RESET_DAILY_USAGE" });
+        if (res && res.ok && els.dailyUsageText) {
+          els.dailyUsageText.textContent = "Hari ini: 0 tok | $0.0000";
+          setFeedback("Counter token harian direset.", "ok");
+        }
+      });
+    }
+
     if (window.__vortexPopup && window.__vortexPopup.hooks) {
       window.__vortexPopup.hooks.onSettingsToggle = (open) => {
-        if (open) populateSettingsUi();
+        if (open) {
+          populateSettingsUi();
+          refreshDailyUsage();
+        }
       };
       window.__vortexPopup.hooks.onSettingsSave = saveSettingsFromUi;
       window.__vortexPopup.hooks.onSettingsReset = resetSettings;

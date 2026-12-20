@@ -74,6 +74,105 @@
     return { level: fallback, adjusted: true, supportedLevels: [...caps.levels] };
   }
 
+  function resolveTaskConfig(taskType, settings = {}) {
+    const primaryModel =
+      String(settings.customModel || "").trim() ||
+      String(settings.model || "gemini-helium").trim();
+    const userLevel = String(settings.thinkingLevel || "high").trim().toLowerCase();
+    const smartThinking = settings.smartThinking !== false;
+    const useFast = settings.useFastModelForLightTasks !== false;
+    const fastModel =
+      String(settings.fastModel || "gemini-3.5-flash-lite").trim() || "gemini-3.5-flash-lite";
+
+    const full = () => ({
+      model: primaryModel,
+      thinkingLevel: normalizeThinkingLevel(primaryModel, userLevel).level,
+      routeTag: "full",
+    });
+
+    switch (String(taskType || "")) {
+      case "reader":
+      case "shop_deep":
+      case "visual_explain":
+        return full();
+      case "test_connection":
+        return {
+          model: primaryModel,
+          thinkingLevel: normalizeThinkingLevel(primaryModel, "minimal").level,
+          routeTag: "ping",
+        };
+      case "scraper_headers":
+      case "scraper_next": {
+        const m = useFast ? fastModel : primaryModel;
+        const lvl = smartThinking ? "minimal" : userLevel;
+        return {
+          model: m,
+          thinkingLevel: normalizeThinkingLevel(m, lvl).level,
+          routeTag: useFast ? "fast" : smartThinking ? "light" : "full",
+        };
+      }
+      case "scraper_clean":
+      case "scraper_filter": {
+        const m = useFast ? fastModel : primaryModel;
+        const lvl = smartThinking ? "low" : userLevel;
+        return {
+          model: m,
+          thinkingLevel: normalizeThinkingLevel(m, lvl).level,
+          routeTag: useFast ? "fast" : smartThinking ? "smart_low" : "full",
+        };
+      }
+      case "scraper_validate": {
+        const lvl = smartThinking ? "low" : userLevel;
+        return {
+          model: primaryModel,
+          thinkingLevel: normalizeThinkingLevel(primaryModel, lvl).level,
+          routeTag: smartThinking ? "smart_low" : "full",
+        };
+      }
+      case "scraper_insight": {
+        const lvl = smartThinking ? "medium" : userLevel;
+        return {
+          model: primaryModel,
+          thinkingLevel: normalizeThinkingLevel(primaryModel, lvl).level,
+          routeTag: smartThinking ? "smart_med" : "full",
+        };
+      }
+      case "shop_quick":
+      case "visual_ocr":
+      case "visual_translate": {
+        const lvl = smartThinking ? "low" : userLevel;
+        return {
+          model: primaryModel,
+          thinkingLevel: normalizeThinkingLevel(primaryModel, lvl).level,
+          routeTag: smartThinking ? "smart_low" : "full",
+        };
+      }
+      case "visual_table": {
+        const lvl = smartThinking ? "medium" : userLevel;
+        return {
+          model: primaryModel,
+          thinkingLevel: normalizeThinkingLevel(primaryModel, lvl).level,
+          routeTag: smartThinking ? "smart_med" : "full",
+        };
+      }
+      default:
+        return full();
+    }
+  }
+
+  function cleanProductDescription(rawDesc, maxLen = 1200) {
+    let text = String(rawDesc || "");
+    // Strip SEO hashtag chains (3+ consecutive hashtags)
+    text = text.replace(/(^|\s)(?:#[a-z0-9_]{2,}\s*){3,}/gi, " ");
+    // Strip repeated decorative separators
+    text = text.replace(/[=*~_\-\u2022\u00b7\u2605\u2606]{4,}/g, " ");
+    // Collapse whitespace
+    text = text.replace(/\r?\n\s*\r?\n+/g, "\n").replace(/[ \t]{2,}/g, " ").trim();
+    const limit = Math.max(200, Number(maxLen) || 1200);
+    if (text.length > limit) text = text.slice(0, limit).trim();
+    return text;
+  }
+
   function computeUsageAndCost(modelId, usageMetadata) {
     const u = usageMetadata || {};
     const promptTokenCount = Number(u.promptTokenCount) || 0;
@@ -288,10 +387,11 @@
     }
 
     try {
+      const pingThink = normalizeThinkingLevel(cleanModel, "minimal").level;
       const ping = await generateStructuredJson({
         apiKey: cleanKey,
         model: cleanModel,
-        thinkingLevel: normThink.level,
+        thinkingLevel: pingThink,
         promptText: 'Balas JSON {"ok": true} untuk tes koneksi.',
         responseSchema: {
           type: "OBJECT",
@@ -308,9 +408,9 @@
       return {
         ok: Boolean(ping.data && ping.data.ok),
         model: cleanModel,
-        effectiveThinkingLevel: ping.effectiveThinkingLevel,
-        thinkingAdjusted: Boolean(normThink.adjusted || ping.thinkingAdjusted),
-        supportedLevels: ping.supportedLevels,
+        effectiveThinkingLevel: normThink.level,
+        thinkingAdjusted: Boolean(normThink.adjusted),
+        supportedLevels: normThink.supportedLevels,
         latencyMs: Date.now() - started,
         availableModels,
         listWarning: listError,
@@ -412,22 +512,35 @@
     required: ["executiveRecommendation", "items"],
   };
 
+  function escPipeCell(v) {
+    if (v == null || v === "") return "";
+    return String(v).replace(/[\r\n|]+/g, " ").replace(/\s{2,}/g, " ").trim();
+  }
+
   function buildQuickScanPrompt({ searchQuery, marketplace, customPrompt, items }) {
-    const compact = (Array.isArray(items) ? items : []).map((it) => ({
-      id: it.id,
-      title: it.title,
-      price: it.price,
-      maxPrice: it.maxPrice,
-      isRange: it.isRange,
-      rating: it.rating,
-      soldCount: it.soldCount,
-      location: it.location,
-      shopBadge: it.shopBadge,
-      isAd: it.isAd,
-      hintUnit: it.normalizedUnit || "",
-      hintPricePerUnit: it.estimatedPricePerUnit || 0,
-      hintAmbiguous: Boolean(it.needsDeepInspect),
-    }));
+    const header = "id|title|price|max|rat|sold|loc|badge|unit|rpUnit|ambig";
+    const rows = (Array.isArray(items) ? items : []).map((it) => {
+      const maxVal =
+        it.maxPrice && Number(it.maxPrice) !== Number(it.price) ? it.maxPrice : "";
+      const ratVal = it.rating ? it.rating : "";
+      const soldVal = it.soldCount ? it.soldCount : "";
+      const unitVal = it.normalizedUnit || "";
+      const rpUnitVal = it.estimatedPricePerUnit ? it.estimatedPricePerUnit : "";
+      const ambigVal = it.needsDeepInspect ? "1" : "0";
+      return [
+        escPipeCell(it.id),
+        escPipeCell(it.title),
+        escPipeCell(it.price || ""),
+        escPipeCell(maxVal),
+        escPipeCell(ratVal),
+        escPipeCell(soldVal),
+        escPipeCell(it.location || ""),
+        escPipeCell(it.shopBadge || ""),
+        escPipeCell(unitVal),
+        escPipeCell(rpUnitVal),
+        ambigVal,
+      ].join("|");
+    });
 
     return [
       `Kamu adalah analis belanja marketplace Indonesia (Shopee & Tokopedia).`,
@@ -435,34 +548,39 @@
       `Query Pencarian: "${searchQuery || ""}"`,
       `Kriteria/Catatan User: "${customPrompt || "Tidak ada catatan khusus, cari nilai terbaik (harga per unit, kualitas, rating, reputasi toko)."}"`,
       ``,
-      `Tugas untuk SETIAP item di daftar kandidat:`,
+      `Tugas untuk SETIAP baris kandidat (kolom kosong = tidak tersedia, ambig=1 artinya indikasi multi-varian/ambigu):`,
       `1. Tentukan isRelevant (false jika produk nyasar, aksesoris, masker/skincare saat cari makanan, dll., atau melanggar kriteria user).`,
       `2. Beri categoryTag singkat (contoh: cair_pasteurisasi, bubuk, non_relevan, ori, dll.).`,
       `3. Normalisasi satuan ke 100g, 100ml, atau pcs (jika tidak bisa diketahui isi string kosong dan 0). Hitung estimatedPricePerUnit (Rp per satuan normalisasi).`,
-      `4. Tandai needsDeepInspect=true bila judul ambigu, rentang harga, multi-varian ukuran (seperti 250g/500g/1kg), atau berat bersih tidak jelas.`,
+      `4. Tandai needsDeepInspect=true bila judul ambigu, rentang harga (max terisi), multi-varian ukuran (seperti 250g/500g/1kg), atau berat bersih tidak jelas.`,
       `5. Beri worthItScore 0-100 (0 jika isRelevant=false) dan shortReason 1 kalimat ringkas bahasa Indonesia.`,
       `6. Tulis summary 1-2 kalimat hasil pemindaian awal.`,
       ``,
-      `Daftar Kandidat JSON:`,
-      JSON.stringify(compact),
+      `Daftar Kandidat (Pipe Table):`,
+      header,
+      ...rows,
     ].join("\n");
   }
 
   function buildDeepRerankPrompt({ searchQuery, marketplace, customPrompt, pdpItems }) {
-    const compact = (Array.isArray(pdpItems) ? pdpItems : []).map((it) => ({
-      id: it.id,
-      title: it.title,
-      shopName: it.shopName || "",
-      shopBadge: it.shopBadge || "",
-      shopCity: it.location || it.shopCity || "",
-      rating: it.rating || 0,
-      soldCount: it.soldCount || 0,
-      variants: (Array.isArray(it.variants) ? it.variants : []).slice(0, 15),
-      shippingText: it.shippingText || "",
-      shippingCost: it.shippingCost == null ? null : it.shippingCost,
-      description: String(it.description || "").slice(0, 1400),
-      reviews: (Array.isArray(it.reviews) ? it.reviews : []).slice(0, 10),
-    }));
+    const compact = (Array.isArray(pdpItems) ? pdpItems : []).map((it) => {
+      const obj = {
+        id: it.id,
+        title: it.title,
+        variants: (Array.isArray(it.variants) ? it.variants : []).slice(0, 15),
+        shippingCost: it.shippingCost == null ? null : it.shippingCost,
+        description: cleanProductDescription(it.description || "", 1200),
+        reviews: (Array.isArray(it.reviews) ? it.reviews : []).slice(0, 10),
+      };
+      if (it.shopName) obj.shopName = it.shopName;
+      if (it.shopBadge) obj.shopBadge = it.shopBadge;
+      const city = it.location || it.shopCity || "";
+      if (city) obj.shopCity = city;
+      if (it.rating) obj.rating = it.rating;
+      if (it.soldCount) obj.soldCount = it.soldCount;
+      if (it.shippingText) obj.shippingText = it.shippingText;
+      return obj;
+    });
 
     return [
       `Kamu adalah analis nilai produk mendalam untuk Shopee & Tokopedia.`,
@@ -483,13 +601,96 @@
     ].join("\n");
   }
 
+  async function generateMultimodal({
+    apiKey,
+    model = "gemini-helium",
+    thinkingLevel = "high",
+    systemInstruction = "",
+    contents = [],
+    maxOutputTokens = 32768,
+    signal,
+    retries = 2,
+  }) {
+    const cleanKey = String(apiKey || "").trim();
+    if (!cleanKey) throw new Error("API Key Google AI Studio belum diisi di Settings.");
+    const cleanModel = String(model || "gemini-helium").trim();
+    const normThink = normalizeThinkingLevel(cleanModel, thinkingLevel);
+    const url = `${API_BASE}/models/${encodeURIComponent(cleanModel)}:generateContent`;
+
+    const body = {
+      contents: Array.isArray(contents) ? contents : [],
+      generationConfig: {
+        maxOutputTokens,
+        thinkingConfig: {
+          thinkingLevel: normThink.level,
+        },
+      },
+    };
+    if (systemInstruction) {
+      body.systemInstruction = { parts: [{ text: String(systemInstruction) }] };
+    }
+
+    let lastError = null;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      if (signal && signal.aborted) {
+        throw new Error("Permintaan dibatalkan.");
+      }
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": cleanKey,
+          },
+          body: JSON.stringify(body),
+          signal,
+        });
+        const respJson = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const apiMsg = respJson?.error?.message || `HTTP ${resp.status}`;
+          const retryable = resp.status === 429 || resp.status >= 500;
+          if (retryable && attempt < retries) {
+            await sleepWithSignal(800 * Math.pow(2, attempt), signal);
+            continue;
+          }
+          throw new Error(`Gemini API ${resp.status}: ${apiMsg}`);
+        }
+        const text = extractNonThoughtText(respJson);
+        const { usage, estimatedCostUsd } = computeUsageAndCost(cleanModel, respJson.usageMetadata);
+        return {
+          text,
+          usage,
+          estimatedCostUsd,
+          model: cleanModel,
+          effectiveThinkingLevel: normThink.level,
+          thinkingAdjusted: normThink.adjusted,
+          supportedLevels: normThink.supportedLevels,
+        };
+      } catch (err) {
+        if (err && (err.name === "AbortError" || err.message === "Permintaan dibatalkan.")) {
+          throw new Error("Permintaan dibatalkan.");
+        }
+        lastError = err;
+        if (attempt < retries && /HTTP (429|5\d\d)|network|fetch/i.test(String(err.message || ""))) {
+          await sleepWithSignal(800 * Math.pow(2, attempt), signal);
+          continue;
+        }
+        break;
+      }
+    }
+    throw lastError || new Error("Permintaan multimodal Gemini gagal.");
+  }
+
   const api = {
     API_BASE,
     MODEL_CAPABILITIES,
     getModelCapabilities,
     normalizeThinkingLevel,
+    resolveTaskConfig,
+    cleanProductDescription,
     fetchAvailableModels,
     generateStructuredJson,
+    generateMultimodal,
     testConnection,
     QUICK_SCAN_SCHEMA,
     DEEP_RERANK_SCHEMA,
