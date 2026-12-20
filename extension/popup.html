@@ -454,6 +454,320 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+
+    /* Mode Tabs (Media | Analyzer) */
+    .mode-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 6px 12px;
+      background: #020617;
+      border-bottom: 1px solid var(--border);
+    }
+    .mode-tab {
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .mode-tab:hover { color: var(--text); background: rgba(30, 41, 59, 0.5); }
+    .mode-tab.active {
+      background: #0f172a;
+      border-color: rgba(16, 185, 129, 0.5);
+      color: #6ee7b7;
+    }
+
+    /* Price Analyzer (slate-950 high density + monospace) */
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .settings-divider {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 4px 0;
+    }
+    .settings-section-title {
+      margin: 0;
+      font-size: 12px;
+      font-weight: 700;
+      color: #6ee7b7;
+    }
+    .input-row {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+    }
+    .input-row input {
+      flex: 1;
+      min-width: 0;
+    }
+    .field-group textarea {
+      width: 100%;
+      min-height: 46px;
+      max-height: 92px;
+      resize: vertical;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--elevated);
+      color: var(--text);
+      font-size: 11px;
+      font-family: inherit;
+      line-height: 1.35;
+    }
+    .test-status {
+      margin: 0;
+      font-size: 10px;
+      line-height: 1.35;
+      color: var(--muted);
+    }
+    .test-status.ok { color: #6ee7b7; }
+    .test-status.err { color: #fda4af; }
+    .test-status.warn { color: #fcd34d; }
+
+    .az-view {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .az-toolbar {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+    }
+    .az-mode-seg {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .az-mode-btn {
+      height: 24px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .az-mode-btn.active {
+      background: rgba(16, 185, 129, 0.18);
+      color: #6ee7b7;
+    }
+    .btn-emerald {
+      background: #059669;
+      color: #ffffff;
+    }
+    .btn-emerald:hover:not(:disabled) { background: #047857; }
+    .az-chips {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+    }
+    .az-chips-label {
+      font-size: 10px;
+      color: var(--muted);
+      margin-right: 2px;
+    }
+    .az-chip-wrap {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      overflow: hidden;
+    }
+    .az-chip-wrap:hover { border-color: #10b981; }
+    .az-chip {
+      max-width: 220px;
+      padding: 2px 6px 2px 8px;
+      border: 0;
+      background: transparent;
+      color: #cbd5e1;
+      font-size: 10px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .az-chip:hover { color: #6ee7b7; }
+    .az-chip-del {
+      padding: 2px 6px 2px 2px;
+      border: 0;
+      background: transparent;
+      color: #64748b;
+      font-size: 11px;
+      line-height: 1;
+    }
+    .az-chip-del:hover { color: #fda4af; }
+    .az-progress {
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .az-progress-text {
+      font-size: 11px;
+      color: #cbd5e1;
+    }
+    .az-progress-track {
+      height: 5px;
+      border-radius: 999px;
+      background: #1e293b;
+      overflow: hidden;
+    }
+    .az-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #10b981, #38bdf8);
+      transition: width 0.2s ease;
+    }
+    .az-exec {
+      background: rgba(6, 78, 59, 0.28);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 11px;
+      color: #d1fae5;
+      line-height: 1.4;
+    }
+    .az-action-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .az-results {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .az-card {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .az-card.is-top { border-color: rgba(16, 185, 129, 0.55); }
+    .az-card.is-flagged { border-color: rgba(244, 63, 94, 0.55); }
+    .az-card.is-irrelevant { opacity: 0.58; }
+    .az-card-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+    }
+    .az-card-head input[type="checkbox"] {
+      margin-top: 2px;
+      flex-shrink: 0;
+    }
+    .az-card-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .az-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      align-items: center;
+    }
+    .az-badge {
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+    .az-badge-em { background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.5); color: #6ee7b7; }
+    .az-badge-am { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.5); color: #fcd34d; }
+    .az-badge-rs { background: rgba(244, 63, 94, 0.16); border-color: rgba(244, 63, 94, 0.5); color: #fda4af; }
+    .az-badge-sl { background: rgba(100, 116, 139, 0.18); border-color: rgba(100, 116, 139, 0.45); color: #cbd5e1; }
+    .az-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.3;
+    }
+    .az-metrics {
+      font-size: 10px;
+      color: #cbd5e1;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .az-reason {
+      font-size: 10px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+    .az-card-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding-top: 3px;
+      border-top: 1px solid rgba(40, 53, 72, 0.65);
+    }
+    .az-card-actions .btn-sm { height: 22px; padding: 0 7px; font-size: 10px; }
+    .az-detail {
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      color: #cbd5e1;
+    }
+    .az-detail ul {
+      margin: 2px 0 0 14px;
+      padding: 0;
+    }
+    .az-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .az-footer-btns {
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .az-footer-btns .btn-sm { height: 22px; padding: 0 7px; font-size: 10px; }
   </style>
 </head>
 <body>
@@ -502,6 +816,11 @@
     </div>
   </header>
 
+  <nav id="mode-tabs" class="mode-tabs" role="tablist" aria-label="Pilih modul Vortex">
+    <button type="button" id="tab-media" class="mode-tab active" role="tab" aria-selected="true">Media</button>
+    <button type="button" id="tab-analyzer" class="mode-tab" role="tab" aria-selected="false">Analyzer</button>
+  </nav>
+
   <main>
     <section id="settings-panel" class="settings-panel hidden" aria-label="Pengaturan Vortex">
       <div class="settings-head">
@@ -547,6 +866,76 @@
         </div>
       </div>
 
+      <hr class="settings-divider">
+      <h3 class="settings-section-title">Price Analyzer AI (Gemini)</h3>
+
+      <div class="field-group">
+        <label for="set-ai-key">Google AI Studio API Key</label>
+        <div class="input-row">
+          <input type="password" id="set-ai-key" placeholder="AIza..." autocomplete="off">
+          <button type="button" id="btn-toggle-ai-key" class="btn btn-secondary btn-sm">Show</button>
+        </div>
+        <div class="input-row">
+          <button type="button" id="btn-test-ai-conn" class="btn btn-emerald btn-sm">Test Connection</button>
+          <span id="ai-test-status" class="test-status">Belum dites. Kosong = mode offline.</span>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label for="set-ai-model">Default Model</label>
+        <select id="set-ai-model">
+          <option value="gemini-helium">gemini-helium (Default)</option>
+          <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+          <option value="gemini-4-neon">gemini-4-neon</option>
+          <option value="gemini-4-carbon">gemini-4-carbon</option>
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label for="set-ai-custom-model">Custom Model ID (Opsional)</label>
+        <input type="text" id="set-ai-custom-model" placeholder="Kosongkan untuk pakai dropdown di atas">
+      </div>
+
+      <div class="settings-grid-2">
+        <div class="field-group">
+          <label for="set-ai-thinking">Thinking Level</label>
+          <select id="set-ai-thinking">
+            <option value="minimal">minimal</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high" selected>high</option>
+            <option value="xhigh">xhigh</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label for="set-ai-topn">Deep Top N (3-12)</label>
+          <input type="number" id="set-ai-topn" min="3" max="12" value="5">
+        </div>
+      </div>
+
+      <div class="settings-grid-2">
+        <div class="field-group">
+          <label for="set-ai-delay-min">Delay Min (ms)</label>
+          <input type="number" id="set-ai-delay-min" min="500" max="10000" step="100" value="1500">
+        </div>
+        <div class="field-group">
+          <label for="set-ai-delay-max">Delay Max (ms)</label>
+          <input type="number" id="set-ai-delay-max" min="1000" max="15000" step="100" value="3500">
+        </div>
+      </div>
+
+      <div class="settings-grid-2">
+        <div class="field-group">
+          <label for="set-ai-min-rating">Min Rating</label>
+          <input type="number" id="set-ai-min-rating" min="0" max="5" step="0.1" value="4.5">
+        </div>
+        <div class="settings-row" style="padding-top:14px;">
+          <input type="checkbox" id="set-ai-skip-ads" checked>
+          <label for="set-ai-skip-ads">Skip Iklan (Ad)</label>
+        </div>
+      </div>
+
       <div class="settings-actions">
         <button type="button" id="btn-reset-settings" class="btn btn-secondary btn-sm">Reset Default</button>
         <button type="button" id="btn-save-settings" class="btn btn-primary btn-sm">Simpan</button>
@@ -577,6 +966,50 @@
       </section>
     </div>
 
+    <section id="analyzer-view" class="az-view hidden" aria-label="AI Marketplace Value Analyzer">
+      <div class="az-toolbar">
+        <div class="az-mode-seg" role="group" aria-label="Mode scan analyzer">
+          <button type="button" id="btn-az-mode-quick" class="az-mode-btn active">1-Scan (Quick)</button>
+          <button type="button" id="btn-az-mode-deep" class="az-mode-btn">2-Scan (Deep)</button>
+        </div>
+        <button type="button" id="btn-az-run" class="btn btn-emerald btn-sm">Scan</button>
+        <button type="button" id="btn-az-stop" class="btn btn-danger btn-sm hidden">Stop</button>
+        <button type="button" id="btn-az-clear" class="btn btn-secondary btn-sm">Clear</button>
+      </div>
+
+      <div class="field-group">
+        <label for="az-prompt">Kriteria / Catatan AI (Opsional)</label>
+        <textarea id="az-prompt" placeholder="Contoh: khusus cair pasteurisasi, minimal 1kg, hitung sama ongkir"></textarea>
+        <div id="az-prompt-history" class="az-chips"></div>
+      </div>
+
+      <div id="az-progress" class="az-progress hidden">
+        <span id="az-progress-text" class="az-progress-text mono">Menyiapkan...</span>
+        <div class="az-progress-track">
+          <div id="az-progress-fill" class="az-progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="az-exec-rec" class="az-exec hidden"></div>
+
+      <div id="az-action-bar" class="az-action-bar hidden">
+        <span id="az-summary-text"></span>
+        <button type="button" id="btn-az-deep-selected" class="btn btn-emerald btn-sm">Deep Scan Selected (0)</button>
+      </div>
+
+      <div id="az-results" class="az-results">
+        <div class="empty-box">Buka halaman pencarian Shopee / Tokopedia lalu klik Scan.</div>
+      </div>
+
+      <div id="az-footer" class="az-footer hidden">
+        <span id="az-usage-text" class="mono">Token: 0 | Est: $0.0000</span>
+        <div class="az-footer-btns">
+          <button type="button" id="btn-az-copy-md" class="btn btn-secondary btn-sm">Copy MD</button>
+          <button type="button" id="btn-az-export-csv" class="btn btn-secondary btn-sm">Export CSV</button>
+        </div>
+      </div>
+    </section>
+
     <p id="popup-feedback" class="feedback" role="status" aria-live="polite"></p>
   </main>
 
@@ -585,6 +1018,9 @@
   </footer>
 
   <script src="muxer.js"></script>
+  <script src="gemini-client.js"></script>
+  <script src="price-parser.js"></script>
   <script src="popup.js"></script>
+  <script src="analyzer-popup.js"></script>
 </body>
 </html>

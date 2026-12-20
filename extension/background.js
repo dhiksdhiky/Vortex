@@ -1,10 +1,30 @@
 (() => {
   "use strict";
 
+  if (typeof importScripts === "function") {
+    try {
+      importScripts("gemini-client.js", "price-parser.js");
+    } catch (_) {}
+  }
+
   const CORE_BASE = "http://127.0.0.1:17890";
   const STORAGE_KEY = "vortex_tab_media_v2";
   const ENABLED_DOMAINS_KEY = "vortexEnabledDomains";
   const SETTINGS_KEY = "vortexSettings";
+  const ANALYZER_SETTINGS_KEY = "vortexAnalyzerSettings";
+  const ANALYZER_SESSION_KEY = "vortex_analyzer_state_v1";
+  const DEFAULT_ANALYZER_SETTINGS = {
+    apiKey: "",
+    model: "gemini-helium",
+    customModel: "",
+    thinkingLevel: "high",
+    topN: 5,
+    delayMinMs: 1500,
+    delayMaxMs: 3500,
+    skipAds: true,
+    minRating: 4.5,
+    promptHistory: [],
+  };
   const DEFAULT_SETTINGS = {
     downloadSubfolder: "Vortex",
     autoCategoryFolder: true,
@@ -16,11 +36,19 @@
 
   let enabledDomainsSet = new Set();
   let cachedSettings = { ...DEFAULT_SETTINGS };
+  let cachedAnalyzerSettings = { ...DEFAULT_ANALYZER_SETTINGS };
   let configLoaded = false;
+
+  const analyzerStateMap = new Map();
+  const activeAnalyzerRuns = new Map();
 
   async function loadDomainAndSettings() {
     try {
-      const res = await chrome.storage.local.get([ENABLED_DOMAINS_KEY, SETTINGS_KEY]);
+      const res = await chrome.storage.local.get([
+        ENABLED_DOMAINS_KEY,
+        SETTINGS_KEY,
+        ANALYZER_SETTINGS_KEY,
+      ]);
       const domains = Array.isArray(res[ENABLED_DOMAINS_KEY]) ? res[ENABLED_DOMAINS_KEY] : [];
       enabledDomainsSet = new Set(domains.map((d) => String(d || "").toLowerCase()).filter(Boolean));
       const storedSettings = res[SETTINGS_KEY];
@@ -28,11 +56,43 @@
         ...DEFAULT_SETTINGS,
         ...(storedSettings && typeof storedSettings === "object" ? storedSettings : {}),
       };
+      const storedAz = res[ANALYZER_SETTINGS_KEY];
+      cachedAnalyzerSettings = {
+        ...DEFAULT_ANALYZER_SETTINGS,
+        ...(storedAz && typeof storedAz === "object" ? storedAz : {}),
+      };
       configLoaded = true;
     } catch (_) {}
   }
 
   const configReadyPromise = loadDomainAndSettings();
+
+  async function restoreAnalyzerStates() {
+    try {
+      const res = await chrome.storage.session.get(ANALYZER_SESSION_KEY);
+      const saved = res && res[ANALYZER_SESSION_KEY];
+      if (saved && typeof saved === "object") {
+        for (const [tid, st] of Object.entries(saved)) {
+          const numId = Number(tid);
+          if (!Number.isNaN(numId) && st && typeof st === "object") {
+            analyzerStateMap.set(numId, st);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  const analyzerReadyPromise = restoreAnalyzerStates();
+
+  async function persistAnalyzerStates() {
+    try {
+      const obj = {};
+      for (const [tid, st] of analyzerStateMap.entries()) {
+        obj[String(tid)] = st;
+      }
+      await chrome.storage.session.set({ [ANALYZER_SESSION_KEY]: obj });
+    } catch (_) {}
+  }
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
@@ -47,6 +107,13 @@
       cachedSettings = {
         ...DEFAULT_SETTINGS,
         ...(next && typeof next === "object" ? next : {}),
+      };
+    }
+    if (changes[ANALYZER_SETTINGS_KEY]) {
+      const nextAz = changes[ANALYZER_SETTINGS_KEY].newValue;
+      cachedAnalyzerSettings = {
+        ...DEFAULT_ANALYZER_SETTINGS,
+        ...(nextAz && typeof nextAz === "object" ? nextAz : {}),
       };
     }
   });
@@ -713,13 +780,40 @@
   chrome.tabs.onRemoved.addListener((tabId) => {
     tabMediaMap.delete(tabId);
     persistTabMedia();
+    if (activeAnalyzerRuns.has(tabId)) {
+      cancelAnalyzerRun(tabId);
+    }
+    if (analyzerStateMap.delete(tabId)) {
+      persistAnalyzerStates();
+    }
   });
+
+  function normalizeSearchIdentity(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || ""));
+      const kw = (u.searchParams.get("q") || u.searchParams.get("keyword") || "")
+        .trim()
+        .toLowerCase();
+      return `${u.origin}${u.pathname}?q=${kw}`;
+    } catch (_) {
+      return String(rawUrl || "").trim().toLowerCase();
+    }
+  }
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.status === "loading" && changeInfo.url) {
       tabMediaMap.delete(tabId);
       updateBadge(tabId);
       persistTabMedia();
+      const st = analyzerStateMap.get(tabId);
+      if (st && st.status !== "running_quick" && st.status !== "running_deep") {
+        const prevId = normalizeSearchIdentity(st.pageUrl);
+        const nextId = normalizeSearchIdentity(changeInfo.url);
+        if (prevId && nextId && prevId !== nextId) {
+          analyzerStateMap.delete(tabId);
+          persistAnalyzerStates();
+        }
+      }
     }
   });
 
@@ -890,6 +984,578 @@
     return data;
   }
 
+  function getEffectiveAnalyzerModel(settings) {
+    const custom = String((settings && settings.customModel) || "").trim();
+    return custom || String((settings && settings.model) || "gemini-helium").trim();
+  }
+
+  function makeIdleAnalyzerState() {
+    return {
+      status: "idle", // idle | running_quick | quick_done | running_deep | deep_done | cancelled | error
+      phaseText: "",
+      progressDone: 0,
+      progressTotal: 0,
+      marketplace: "",
+      searchQuery: "",
+      pageUrl: "",
+      customPrompt: "",
+      lastMode: "quick",
+      usedModel: "",
+      effectiveThinkingLevel: "",
+      executiveRecommendation: "",
+      summary: "",
+      results: [],
+      usage: { promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0, totalTokenCount: 0 },
+      estimatedCostUsd: 0,
+      error: "",
+      updatedAt: Date.now(),
+    };
+  }
+
+  function sumUsage(a, b) {
+    const x = a || {};
+    const y = b || {};
+    return {
+      promptTokenCount: (Number(x.promptTokenCount) || 0) + (Number(y.promptTokenCount) || 0),
+      candidatesTokenCount: (Number(x.candidatesTokenCount) || 0) + (Number(y.candidatesTokenCount) || 0),
+      thoughtsTokenCount: (Number(x.thoughtsTokenCount) || 0) + (Number(y.thoughtsTokenCount) || 0),
+      totalTokenCount: (Number(x.totalTokenCount) || 0) + (Number(y.totalTokenCount) || 0),
+    };
+  }
+
+  async function saveAnalyzerState(tabId, patch) {
+    const prev = analyzerStateMap.get(tabId) || makeIdleAnalyzerState();
+    const next = { ...prev, ...patch, updatedAt: Date.now() };
+    analyzerStateMap.set(tabId, next);
+    await persistAnalyzerStates();
+    return next;
+  }
+
+  function cancelAnalyzerRun(tabId) {
+    const run = activeAnalyzerRuns.get(tabId);
+    if (run) {
+      run.cancelled = true;
+      if (run.abortController) {
+        try {
+          run.abortController.abort();
+        } catch (_) {}
+      }
+      if (typeof run.workerTabId === "number") {
+        const wid = run.workerTabId;
+        run.workerTabId = null;
+        chrome.tabs.remove(wid).catch(() => {});
+      }
+      activeAnalyzerRuns.delete(tabId);
+    }
+    const prev = analyzerStateMap.get(tabId);
+    if (prev && (prev.status === "running_quick" || prev.status === "running_deep")) {
+      saveAnalyzerState(tabId, {
+        status: "cancelled",
+        phaseText: "Scan dibatalkan oleh user.",
+      });
+    }
+  }
+
+  async function waitRandomJitter(minMs, maxMs, run) {
+    const lo = Math.max(500, Math.min(10000, Number(minMs) || 1500));
+    const hi = Math.max(lo, Math.min(15000, Number(maxMs) || 3500));
+    const delay = Math.round(lo + Math.random() * (hi - lo));
+    const step = 200;
+    let elapsed = 0;
+    while (elapsed < delay) {
+      if (run && run.cancelled) throw new Error("Scan dibatalkan.");
+      await new Promise((r) => setTimeout(r, Math.min(step, delay - elapsed)));
+      elapsed += step;
+    }
+  }
+
+  async function waitForTabComplete(tabId, timeoutMs, run) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (chrome.tabs.onUpdated && chrome.tabs.onUpdated.removeListener) {
+          chrome.tabs.onUpdated.removeListener(onUpd);
+        }
+        resolve();
+      };
+      const onUpd = (id, info) => {
+        if (id === tabId && info.status === "complete") {
+          finish();
+        }
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      if (chrome.tabs.onUpdated && chrome.tabs.onUpdated.addListener) {
+        chrome.tabs.onUpdated.addListener(onUpd);
+      }
+      const cancelPoll = setInterval(() => {
+        if (run && run.cancelled) {
+          clearInterval(cancelPoll);
+          finish();
+        } else if (done) {
+          clearInterval(cancelPoll);
+        }
+      }, 250);
+    });
+  }
+
+  async function ensureSearchScriptInjected(tabId) {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["price-analyzer.js"],
+    });
+  }
+
+  function sendTabMessageAsync(tabId, msg) {
+    return new Promise((resolve) => {
+      chrome.tabs.sendMessage(tabId, msg, { frameId: 0 }, (resp) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, error: chrome.runtime.lastError.message });
+          return;
+        }
+        resolve(resp || { ok: false, error: "No response" });
+      });
+    });
+  }
+
+  async function runQuickScanPipeline(tabId, opts = {}) {
+    await configReadyPromise;
+    await analyzerReadyPromise;
+    const parser = globalThis.__vortexPriceParser;
+    const gemini = globalThis.__vortexGeminiClient;
+    if (!parser || !gemini) {
+      throw new Error("Modul price-parser.js / gemini-client.js belum termuat.");
+    }
+
+    const prevRun = activeAnalyzerRuns.get(tabId);
+    if (prevRun) cancelAnalyzerRun(tabId);
+
+    const run = { cancelled: false, workerTabId: null, abortController: new AbortController() };
+    activeAnalyzerRuns.set(tabId, run);
+
+    const settings = cachedAnalyzerSettings;
+    const customPrompt = String(opts.customPrompt || "").trim();
+    const model = getEffectiveAnalyzerModel(settings);
+    const thinkingLevel = settings.thinkingLevel || "high";
+    const skipAds = settings.skipAds !== false;
+    const minRating = Number.isFinite(Number(settings.minRating)) ? Number(settings.minRating) : 4.5;
+
+    try {
+      await saveAnalyzerState(tabId, {
+        ...makeIdleAnalyzerState(),
+        status: "running_quick",
+        phaseText: "Mengekstrak daftar produk dari halaman...",
+        customPrompt,
+        lastMode: opts.chainDeep ? "deep" : "quick",
+      });
+
+      await ensureSearchScriptInjected(tabId);
+      const extractRes = await sendTabMessageAsync(tabId, { type: "PRICE_EXTRACT_SEARCH" });
+      if (!extractRes || !extractRes.ok) {
+        throw new Error((extractRes && extractRes.error) || "Gagal mengekstrak kartu produk.");
+      }
+      if (run.cancelled) throw new Error("Scan dibatalkan.");
+
+      const rawItems = Array.isArray(extractRes.items) ? extractRes.items : [];
+      if (rawItems.length === 0) {
+        throw new Error("Tidak ada kartu produk terdeteksi. Pastikan ini halaman pencarian Shopee/Tokopedia.");
+      }
+
+      const offlineRanked = parser.computeOfflineQuickRank(rawItems, {
+        skipAds,
+        minRating,
+        searchQuery: extractRes.searchQuery,
+      });
+      if (offlineRanked.length === 0) {
+        throw new Error("Semua produk terfilter (iklan/rating). Coba turunkan Min Rating.");
+      }
+
+      let finalItems = offlineRanked;
+      let summary = `Mode offline (API key kosong): ${offlineRanked.length} kandidat diproses.`;
+      let usedModel = "offline";
+      let effectiveThinkingLevel = "";
+      let usage = { promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0, totalTokenCount: 0 };
+      let estimatedCostUsd = 0;
+
+      const apiKey = String(settings.apiKey || "").trim();
+      if (apiKey) {
+        await saveAnalyzerState(tabId, {
+          status: "running_quick",
+          phaseText: `Menganalisis ${offlineRanked.length} produk via ${model}...`,
+          marketplace: extractRes.marketplace,
+          searchQuery: extractRes.searchQuery,
+          pageUrl: extractRes.pageUrl,
+        });
+
+        const promptText = gemini.buildQuickScanPrompt({
+          searchQuery: extractRes.searchQuery,
+          marketplace: extractRes.marketplace,
+          customPrompt,
+          items: offlineRanked.slice(0, 40),
+        });
+        const aiRes = await gemini.generateStructuredJson({
+          apiKey,
+          model,
+          thinkingLevel,
+          promptText,
+          responseSchema: gemini.QUICK_SCAN_SCHEMA,
+          signal: run.abortController.signal,
+        });
+
+        const aiMap = new Map();
+        const aiList = Array.isArray(aiRes.data && aiRes.data.items) ? aiRes.data.items : [];
+        for (const a of aiList) {
+          if (a && a.id) aiMap.set(a.id, a);
+        }
+
+        finalItems = offlineRanked.map((it) => {
+          const a = aiMap.get(it.id);
+          if (!a) return it;
+          return {
+            ...it,
+            isRelevant: Boolean(a.isRelevant),
+            categoryTag: a.categoryTag || it.categoryTag,
+            normalizedUnit: a.normalizedUnit || it.normalizedUnit,
+            estimatedPricePerUnit:
+              Number(a.estimatedPricePerUnit) > 0
+                ? Math.round(Number(a.estimatedPricePerUnit))
+                : it.estimatedPricePerUnit,
+            needsDeepInspect: Boolean(a.needsDeepInspect),
+            worthItScore: Math.max(0, Math.min(100, Math.round(Number(a.worthItScore) || 0))),
+            shortReason: a.shortReason || it.shortReason,
+          };
+        });
+
+        finalItems.sort((a, b) => {
+          if (a.isRelevant !== b.isRelevant) return a.isRelevant ? -1 : 1;
+          if (b.worthItScore !== a.worthItScore) return b.worthItScore - a.worthItScore;
+          return (a.estimatedPricePerUnit || Infinity) - (b.estimatedPricePerUnit || Infinity);
+        });
+        let r = 1;
+        for (const it of finalItems) {
+          if (it.isRelevant) {
+            it.rank = r;
+            r += 1;
+          } else {
+            it.rank = null;
+          }
+        }
+
+        summary = String((aiRes.data && aiRes.data.summary) || "Quick Scan selesai.");
+        usedModel = aiRes.model;
+        effectiveThinkingLevel = aiRes.effectiveThinkingLevel;
+        usage = aiRes.usage;
+        estimatedCostUsd = aiRes.estimatedCostUsd;
+      }
+
+      if (run.cancelled) throw new Error("Scan dibatalkan.");
+
+      const savedQuick = await saveAnalyzerState(tabId, {
+        status: "quick_done",
+        phaseText: `1-Scan selesai: ${finalItems.filter((x) => x.isRelevant !== false).length} produk relevan.`,
+        marketplace: extractRes.marketplace,
+        searchQuery: extractRes.searchQuery,
+        pageUrl: extractRes.pageUrl,
+        customPrompt,
+        lastMode: "quick",
+        usedModel,
+        effectiveThinkingLevel,
+        summary,
+        results: finalItems,
+        usage,
+        estimatedCostUsd,
+        error: "",
+      });
+
+      await sendTabMessageAsync(tabId, { type: "PRICE_INJECT_BADGES", items: finalItems });
+
+      if (opts.chainDeep) {
+        const topN = Math.max(3, Math.min(12, Number(settings.topN) || 5));
+        const relevant = finalItems.filter((x) => x.isRelevant !== false);
+        const topPick = relevant.slice(0, topN);
+        const ambiguousExtra = relevant
+          .slice(topN)
+          .filter((x) => x.needsDeepInspect)
+          .slice(0, 3);
+        const selectedIds = Array.from(
+          new Set([...topPick, ...ambiguousExtra].map((x) => x.id))
+        );
+        if (selectedIds.length > 0) {
+          activeAnalyzerRuns.delete(tabId);
+          return await runDeepScanPipeline(tabId, { selectedIds, customPrompt });
+        }
+      }
+
+      return savedQuick;
+    } catch (err) {
+      if (run.cancelled || (err && err.message === "Scan dibatalkan.")) {
+        return await saveAnalyzerState(tabId, {
+          status: "cancelled",
+          phaseText: "Scan dibatalkan.",
+        });
+      }
+      return await saveAnalyzerState(tabId, {
+        status: "error",
+        phaseText: "",
+        error: err.message || String(err),
+      });
+    } finally {
+      if (activeAnalyzerRuns.get(tabId) === run) {
+        activeAnalyzerRuns.delete(tabId);
+      }
+    }
+  }
+
+  async function runDeepScanPipeline(tabId, opts = {}) {
+    await configReadyPromise;
+    await analyzerReadyPromise;
+    const parser = globalThis.__vortexPriceParser;
+    const gemini = globalThis.__vortexGeminiClient;
+    if (!parser || !gemini) {
+      throw new Error("Modul price-parser.js / gemini-client.js belum termuat.");
+    }
+
+    let existing = analyzerStateMap.get(tabId);
+    if (!existing || !Array.isArray(existing.results) || existing.results.length === 0) {
+      // No quick scan state yet: chain automatically from Quick Scan
+      return await runQuickScanPipeline(tabId, {
+        customPrompt: opts.customPrompt || "",
+        chainDeep: true,
+      });
+    }
+
+    const prevRun = activeAnalyzerRuns.get(tabId);
+    if (prevRun) cancelAnalyzerRun(tabId);
+
+    const run = { cancelled: false, workerTabId: null, abortController: new AbortController() };
+    activeAnalyzerRuns.set(tabId, run);
+
+    const settings = cachedAnalyzerSettings;
+    const customPrompt =
+      opts.customPrompt != null ? String(opts.customPrompt).trim() : String(existing.customPrompt || "");
+    const model = getEffectiveAnalyzerModel(settings);
+    const thinkingLevel = settings.thinkingLevel || "high";
+    const apiKey = String(settings.apiKey || "").trim();
+
+    const selectedSet = new Set(Array.isArray(opts.selectedIds) ? opts.selectedIds : []);
+    let candidates = existing.results.filter((x) => selectedSet.has(x.id) && x.url);
+    if (candidates.length === 0) {
+      const topN = Math.max(3, Math.min(12, Number(settings.topN) || 5));
+      candidates = existing.results
+        .filter((x) => x.isRelevant !== false && x.url)
+        .slice(0, topN);
+    }
+
+    try {
+      if (candidates.length === 0) {
+        throw new Error("Tidak ada kandidat produk terpilih untuk 2-Scan.");
+      }
+
+      await saveAnalyzerState(tabId, {
+        status: "running_deep",
+        phaseText: `Menyiapkan inspeksi PDP 0/${candidates.length}...`,
+        progressDone: 0,
+        progressTotal: candidates.length,
+        lastMode: "deep",
+        customPrompt,
+        error: "",
+      });
+
+      const workerTab = await chrome.tabs.create({ url: "about:blank", active: false });
+      run.workerTabId = workerTab.id;
+
+      const pdpSnapshots = [];
+      for (let i = 0; i < candidates.length; i += 1) {
+        if (run.cancelled) throw new Error("Scan dibatalkan.");
+        const cand = candidates[i];
+        await saveAnalyzerState(tabId, {
+          status: "running_deep",
+          phaseText: `Scanning ${i + 1}/${candidates.length}: ${String(cand.title || "").slice(0, 34)}...`,
+          progressDone: i,
+          progressTotal: candidates.length,
+        });
+
+        try {
+          await chrome.tabs.update(run.workerTabId, { url: cand.url });
+          await waitForTabComplete(run.workerTabId, 18000, run);
+          if (run.cancelled) throw new Error("Scan dibatalkan.");
+
+          await chrome.scripting.executeScript({
+            target: { tabId: run.workerTabId },
+            files: ["pdp-inspector.js"],
+          });
+          const execRes = await chrome.scripting.executeScript({
+            target: { tabId: run.workerTabId },
+            func: () => (window.__vortexInspectPdp ? window.__vortexInspectPdp() : null),
+          });
+          const snap = execRes && execRes[0] && execRes[0].result ? execRes[0].result : null;
+          pdpSnapshots.push({
+            ...cand,
+            ...(snap || {}),
+            id: cand.id,
+            title: (snap && snap.title) || cand.title,
+            url: cand.url,
+          });
+        } catch (stepErr) {
+          if (run.cancelled || (stepErr && stepErr.message === "Scan dibatalkan.")) {
+            throw new Error("Scan dibatalkan.");
+          }
+          pdpSnapshots.push({
+            ...cand,
+            id: cand.id,
+            variants: [],
+            description: "",
+            shippingText: "",
+            shippingCost: null,
+            reviews: [],
+            pdpError: stepErr.message || String(stepErr),
+          });
+        }
+
+        await saveAnalyzerState(tabId, {
+          progressDone: i + 1,
+          progressTotal: candidates.length,
+        });
+
+        if (i < candidates.length - 1 && !run.cancelled) {
+          await waitRandomJitter(settings.delayMinMs, settings.delayMaxMs, run);
+        }
+      }
+
+      if (typeof run.workerTabId === "number") {
+        const wid = run.workerTabId;
+        run.workerTabId = null;
+        await chrome.tabs.remove(wid).catch(() => {});
+      }
+
+      if (run.cancelled) throw new Error("Scan dibatalkan.");
+
+      // Final rerank via Gemini or offline landed-cost fallback
+      let rerankedItems = [];
+      let executiveRecommendation = "";
+      let totalUsage = existing.usage || {
+        promptTokenCount: 0,
+        candidatesTokenCount: 0,
+        thoughtsTokenCount: 0,
+        totalTokenCount: 0,
+      };
+      let totalCost = Number(existing.estimatedCostUsd) || 0;
+      let usedModel = existing.usedModel || "offline";
+      let effectiveThinkingLevel = existing.effectiveThinkingLevel || "";
+
+      if (apiKey) {
+        await saveAnalyzerState(tabId, {
+          status: "running_deep",
+          phaseText: `Menyusun rekomendasi final via ${model}...`,
+        });
+
+        const promptText = gemini.buildDeepRerankPrompt({
+          searchQuery: existing.searchQuery,
+          marketplace: existing.marketplace,
+          customPrompt,
+          pdpItems: pdpSnapshots,
+        });
+        const aiDeep = await gemini.generateStructuredJson({
+          apiKey,
+          model,
+          thinkingLevel,
+          promptText,
+          responseSchema: gemini.DEEP_RERANK_SCHEMA,
+          signal: run.abortController.signal,
+        });
+
+        const snapMap = new Map(pdpSnapshots.map((s) => [s.id, s]));
+        const deepMap = new Map();
+        for (const row of Array.isArray(aiDeep.data && aiDeep.data.items) ? aiDeep.data.items : []) {
+          if (row && row.id) deepMap.set(row.id, row);
+        }
+
+        rerankedItems = pdpSnapshots.map((snap) => {
+          const d = deepMap.get(snap.id);
+          if (!d) return snap;
+          return {
+            ...snap,
+            deepInspected: true,
+            finalRank: Number(d.finalRank) || 99,
+            rank: Number(d.finalRank) || 99,
+            finalScore: Math.max(0, Math.min(100, Math.round(Number(d.finalScore) || 0))),
+            worthItScore: Math.max(0, Math.min(100, Math.round(Number(d.finalScore) || 0))),
+            bestVariantName: d.bestVariantName || "",
+            bestVariantPrice: Number(d.bestVariantPrice) || snap.price || 0,
+            estimatedShipping:
+              d.estimatedShipping == null ? snap.shippingCost : Number(d.estimatedShipping),
+            landedCost: Number(d.landedCost) || 0,
+            normalizedUnit: d.normalizedUnit || snap.normalizedUnit || "",
+            landedPricePerUnit: Number(d.landedPricePerUnit) || 0,
+            pros: Array.isArray(d.pros) ? d.pros : [],
+            redFlags: Array.isArray(d.redFlags) ? d.redFlags : [],
+            shortReason: d.shortReason || snap.shortReason || "",
+            variants: (snapMap.get(snap.id)?.variants) || [],
+          };
+        });
+        rerankedItems.sort((a, b) => (a.finalRank || 99) - (b.finalRank || 99));
+        executiveRecommendation = String(
+          (aiDeep.data && aiDeep.data.executiveRecommendation) || ""
+        );
+        totalUsage = sumUsage(totalUsage, aiDeep.usage);
+        totalCost = Number((totalCost + (Number(aiDeep.estimatedCostUsd) || 0)).toFixed(6));
+        usedModel = aiDeep.model;
+        effectiveThinkingLevel = aiDeep.effectiveThinkingLevel;
+      } else {
+        const offline = parser.computeOfflineDeepRank(pdpSnapshots, existing.results);
+        rerankedItems = offline.items.map((it) => ({ ...it, deepInspected: true }));
+        executiveRecommendation = offline.executiveRecommendation;
+        usedModel = "offline";
+      }
+
+      // Merge deep-inspected items back ahead of remaining quick-scan items
+      const deepIds = new Set(rerankedItems.map((x) => x.id));
+      const untouched = existing.results.filter((x) => !deepIds.has(x.id));
+      const combined = [...rerankedItems, ...untouched];
+
+      const finalState = await saveAnalyzerState(tabId, {
+        status: "deep_done",
+        phaseText: `2-Scan selesai: ${rerankedItems.length} PDP dianalisis.`,
+        progressDone: candidates.length,
+        progressTotal: candidates.length,
+        lastMode: "deep",
+        usedModel,
+        effectiveThinkingLevel,
+        executiveRecommendation,
+        results: combined,
+        usage: totalUsage,
+        estimatedCostUsd: totalCost,
+        error: "",
+      });
+
+      await sendTabMessageAsync(tabId, { type: "PRICE_INJECT_BADGES", items: combined });
+      return finalState;
+    } catch (err) {
+      if (run.cancelled || (err && err.message === "Scan dibatalkan.")) {
+        return await saveAnalyzerState(tabId, {
+          status: "cancelled",
+          phaseText: "Scan dibatalkan.",
+        });
+      }
+      return await saveAnalyzerState(tabId, {
+        status: "error",
+        phaseText: "",
+        error: err.message || String(err),
+      });
+    } finally {
+      if (typeof run.workerTabId === "number") {
+        const wid = run.workerTabId;
+        run.workerTabId = null;
+        await chrome.tabs.remove(wid).catch(() => {});
+      }
+      if (activeAnalyzerRuns.get(tabId) === run) {
+        activeAnalyzerRuns.delete(tabId);
+      }
+    }
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const type = message && message.type;
 
@@ -1009,6 +1675,103 @@
         sendResponse({ ok: true });
       });
       return true;
+    }
+
+    if (type === "PRICE_GET_STATE") {
+      const tabId = typeof message.tabId === "number" ? message.tabId : sender.tab?.id;
+      analyzerReadyPromise.then(() => {
+        const st =
+          typeof tabId === "number" ? analyzerStateMap.get(tabId) || makeIdleAnalyzerState() : makeIdleAnalyzerState();
+        sendResponse({ ok: true, state: st });
+      });
+      return true;
+    }
+
+    if (type === "PRICE_CLEAR_STATE") {
+      const tabId = typeof message.tabId === "number" ? message.tabId : sender.tab?.id;
+      if (typeof tabId === "number") {
+        cancelAnalyzerRun(tabId);
+        analyzerStateMap.delete(tabId);
+        persistAnalyzerStates();
+        sendTabMessageAsync(tabId, { type: "PRICE_CLEAR_BADGES" });
+      }
+      sendResponse({ ok: true, state: makeIdleAnalyzerState() });
+      return false;
+    }
+
+    if (type === "PRICE_TEST_CONNECTION") {
+      const gemini = globalThis.__vortexGeminiClient;
+      if (!gemini) {
+        sendResponse({ ok: false, error: "gemini-client.js belum termuat." });
+        return false;
+      }
+      configReadyPromise
+        .then(() =>
+          gemini.testConnection({
+            apiKey: message.apiKey != null ? message.apiKey : cachedAnalyzerSettings.apiKey,
+            model: message.model || getEffectiveAnalyzerModel(cachedAnalyzerSettings),
+            thinkingLevel: message.thinkingLevel || cachedAnalyzerSettings.thinkingLevel,
+          })
+        )
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+
+    if (type === "PRICE_LIST_MODELS") {
+      const gemini = globalThis.__vortexGeminiClient;
+      if (!gemini) {
+        sendResponse({ ok: false, error: "gemini-client.js belum termuat." });
+        return false;
+      }
+      configReadyPromise
+        .then(() =>
+          gemini.fetchAvailableModels(
+            message.apiKey != null ? message.apiKey : cachedAnalyzerSettings.apiKey
+          )
+        )
+        .then((models) => sendResponse({ ok: true, models }))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+
+    if (type === "PRICE_QUICK_SCAN") {
+      const tabId = typeof message.tabId === "number" ? message.tabId : sender.tab?.id;
+      if (typeof tabId !== "number") {
+        sendResponse({ ok: false, error: "Tab tidak valid." });
+        return false;
+      }
+      runQuickScanPipeline(tabId, {
+        customPrompt: message.customPrompt || "",
+        chainDeep: Boolean(message.chainDeep),
+      })
+        .then((st) => sendResponse({ ok: st.status !== "error", state: st }))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+
+    if (type === "PRICE_DEEP_SCAN") {
+      const tabId = typeof message.tabId === "number" ? message.tabId : sender.tab?.id;
+      if (typeof tabId !== "number") {
+        sendResponse({ ok: false, error: "Tab tidak valid." });
+        return false;
+      }
+      runDeepScanPipeline(tabId, {
+        selectedIds: message.selectedIds || null,
+        customPrompt: message.customPrompt,
+      })
+        .then((st) => sendResponse({ ok: st.status !== "error", state: st }))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+
+    if (type === "PRICE_CANCEL_SCAN") {
+      const tabId = typeof message.tabId === "number" ? message.tabId : sender.tab?.id;
+      if (typeof tabId === "number") {
+        cancelAnalyzerRun(tabId);
+      }
+      sendResponse({ ok: true });
+      return false;
     }
 
     return false;

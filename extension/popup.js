@@ -533,14 +533,31 @@
     els.setMaxHistory.value = String(Math.max(5, Math.min(50, Number(s.maxHistoryPerTab) || 15)));
   }
 
+  const popupHooks = {
+    activeView: "media",
+    onSettingsToggle: null,
+    onSettingsSave: null,
+    onSettingsReset: null,
+  };
+
   function setSettingsOpen(open) {
     state.settingsOpen = Boolean(open);
     els.settingsPanel.classList.toggle("hidden", !state.settingsOpen);
-    els.mainView.classList.toggle("hidden", state.settingsOpen);
+    const analyzerView = document.getElementById("analyzer-view");
+    if (state.settingsOpen) {
+      els.mainView.classList.add("hidden");
+      if (analyzerView) analyzerView.classList.add("hidden");
+    } else {
+      els.mainView.classList.toggle("hidden", popupHooks.activeView !== "media");
+      if (analyzerView) analyzerView.classList.toggle("hidden", popupHooks.activeView !== "analyzer");
+    }
     els.btnSettings.classList.toggle("active", state.settingsOpen);
     els.btnSettings.setAttribute("aria-expanded", state.settingsOpen ? "true" : "false");
     if (state.settingsOpen) {
       populateSettingsForm();
+    }
+    if (typeof popupHooks.onSettingsToggle === "function") {
+      popupHooks.onSettingsToggle(state.settingsOpen);
     }
   }
 
@@ -648,6 +665,9 @@
       };
       state.settings = nextSettings;
       await chrome.storage.local.set({ [SETTINGS_KEY]: nextSettings });
+      if (typeof popupHooks.onSettingsSave === "function") {
+        await popupHooks.onSettingsSave();
+      }
       populateSettingsForm();
       setSettingsOpen(false);
       setFeedback("Pengaturan tersimpan.", "ok");
@@ -656,6 +676,9 @@
     els.btnResetSettings.addEventListener("click", async () => {
       state.settings = { ...DEFAULT_SETTINGS };
       await chrome.storage.local.set({ [SETTINGS_KEY]: state.settings });
+      if (typeof popupHooks.onSettingsReset === "function") {
+        await popupHooks.onSettingsReset();
+      }
       populateSettingsForm();
       setFeedback("Pengaturan dikembalikan ke default.", "ok");
     });
@@ -720,6 +743,22 @@
     await loadDomainAndSettings();
     await loadUnifiedMedia(false);
   }
+
+  window.__vortexPopup = {
+    getState: () => state,
+    setFeedback,
+    setSettingsOpen,
+    sendRuntime,
+    hooks: popupHooks,
+    setActiveView: (view) => {
+      popupHooks.activeView = view === "analyzer" ? "analyzer" : "media";
+      const analyzerView = document.getElementById("analyzer-view");
+      if (!state.settingsOpen) {
+        els.mainView.classList.toggle("hidden", popupHooks.activeView !== "media");
+        if (analyzerView) analyzerView.classList.toggle("hidden", popupHooks.activeView !== "analyzer");
+      }
+    },
+  };
 
   document.addEventListener("DOMContentLoaded", init);
 })();
